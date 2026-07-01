@@ -1,15 +1,12 @@
 // ============================================================
-//  Labcorp Patient Portal – Demo Test Suite  (Fixed)
+//  Labcorp Patient Portal – Demo Test Suite
 //  Framework : Playwright
 //  Run       : npx playwright test labcorp.spec.js --headed
 //
-//  Setup (first time only):
-//    npm init playwright@latest
-//    npm install @axe-core/playwright
-//    mkdir screenshots
+//  Single browser session – opens once, flows through all pages.
 // ============================================================
 
-const { test, expect } = require("@playwright/test");
+const { test, expect, chromium } = require("@playwright/test");
 const AxeBuilder = require("@axe-core/playwright").default;
 const path = require("path");
 const fs = require("fs");
@@ -32,10 +29,8 @@ const snap = (page, name) =>
 
 // ------------------------------------------------------------------
 // GLOBAL POPUP HANDLERS
-// Call these at the start of any page that may show overlays.
 // ------------------------------------------------------------------
 
-/** Dismiss cookie banner if present */
 async function dismissCookieBanner(page) {
   try {
     const rejectBtn = page.getByRole("button", {
@@ -51,7 +46,6 @@ async function dismissCookieBanner(page) {
   }
 }
 
-/** Dismiss "Save password?" browser popup if present */
 async function dismissSavePassword(page) {
   try {
     const neverBtn = page.getByRole("button", { name: /never/i });
@@ -79,88 +73,46 @@ const SIGNIN_URL =
   "&state=n0SzNRto77XHhzlG54o59NqvAsq4R4TAYtCEPylPsJAuLYywr7ZlTu8klTDpDdUn" +
   "&scope=openid%20email%20profile";
 
-// Where we save the authenticated browser session
-const SESSION_FILE = path.resolve("labcorp-session.json");
+// ------------------------------------------------------------------
+// SHARED BROWSER / PAGE – single session for the entire suite
+// ------------------------------------------------------------------
+let browser;
+let context;
+let page;
 
-// ------------------------------------------------------------------
-// LOGIN HELPER
-// Performs login once, saves session to disk.
-// All subsequent calls just navigate to the dashboard directly.
-// ------------------------------------------------------------------
-async function loginFlow(page) {
-  // If session file exists, load it and go straight to dashboard
-  if (fs.existsSync(SESSION_FILE)) {
-    await page.goto("https://patient.labcorp.com/portal/dashboard", {
-      waitUntil: "networkidle",
+async function ensurePage() {
+  if (page && !page.isClosed()) return;
+  if (!context) {
+    context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      ignoreHTTPSErrors: true,
     });
-    await dismissCookieBanner(page);
-    // If we're still on login page, session expired – do full login
-    if (!page.url().includes("/portal/dashboard")) {
-      await performLogin(page);
-    }
-    return;
   }
-  await performLogin(page);
+  page = await context.newPage();
 }
 
-async function performLogin(page) {
-  await page.goto(SIGNIN_URL, { waitUntil: "networkidle" });
-  await dismissCookieBanner(page);
-
-  // -- Type email --
-  const emailInput = page
-    .locator('input[type="text"], input[type="email"]')
-    .filter({ hasText: "" })
-    .first();
-
-  // Use a broader locator since Okta renders a plain text input for email
-  const oktalInput = page.locator("#okta-signin-username, input[name='identifier'], input[autocomplete='username']").first();
-
-  await softCheck("Email input found and filled", async () => {
-    await oktalInput.waitFor({ state: "visible", timeout: 10000 });
-    await oktalInput.click();
-    await oktalInput.fill("rkuncc0@gmail.com");
-    await page.waitForTimeout(500);
+test.beforeAll(async () => {
+  browser = await chromium.launch({
+    headless: false,
+    slowMo: 500,
+    args: [
+      "--disable-features=PasswordManagerOnboarding,AutofillPasswordManagerDesktop",
+      "--password-store=basic",
+    ],
   });
-
-  // -- Click Next --
-  await softCheck("Click Next", async () => {
-    const nextBtn = page.getByRole("button", { name: /next/i }).first();
-    await nextBtn.waitFor({ state: "visible", timeout: 6000 });
-    await nextBtn.click();
-    await page.waitForTimeout(1500);
+  context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    ignoreHTTPSErrors: true,
   });
+  page = await context.newPage();
+});
 
-  // -- Type password --
-  await softCheck("Password field filled", async () => {
-    const pwdInput = page.locator('input[type="password"]').first();
-    await pwdInput.waitFor({ state: "visible", timeout: 10000 });
-    await pwdInput.click();
-    await pwdInput.fill("TestDemo@123");
-    await page.waitForTimeout(500);
-  });
-
-  // -- Click Verify --
-  await softCheck("Click Verify / Sign In", async () => {
-    const verifyBtn = page
-      .getByRole("button", { name: /verify|sign.?in|submit/i })
-      .first();
-    await verifyBtn.waitFor({ state: "visible", timeout: 6000 });
-    await verifyBtn.click();
-  });
-
-  // -- Wait for dashboard --
-  await page.waitForURL("**/portal/dashboard**", { timeout: 20000 });
-  await dismissSavePassword(page);
-  await dismissCookieBanner(page);
-
-  // Save session so subsequent tests skip login
-  await page.context().storageState({ path: SESSION_FILE });
-  console.log("  💾  Session saved to labcorp-session.json");
-}
+test.afterAll(async () => {
+  await browser?.close();
+});
 
 // ------------------------------------------------------------------
-// Run all tests serially – one continuous demo flow
+// Run all tests serially in one continuous demo flow
 // ------------------------------------------------------------------
 test.describe.configure({ mode: "serial" });
 
@@ -168,11 +120,9 @@ test.describe.configure({ mode: "serial" });
 //  1 · LANDING PAGE
 // ══════════════════════════════════════════════════════════════════
 test.describe("1 · Landing Page", () => {
-  test("1a · Accessibility – Axe, alt text, labels, landmark, keyboard", async ({
-    page,
-  }) => {
+  test("1a · Accessibility – Axe, alt text, labels, landmark, keyboard", async () => {
     await page.goto("https://patient.labcorp.com/landing", {
-      waitUntil: "networkidle",
+      waitUntil: "domcontentloaded",
     });
     await dismissCookieBanner(page);
     await snap(page, "01_landing");
@@ -240,14 +190,7 @@ test.describe("1 · Landing Page", () => {
     });
   });
 
-  test("1b · Visual alignment – hero, images, and headings render correctly", async ({
-    page,
-  }) => {
-    await page.goto("https://patient.labcorp.com/landing", {
-      waitUntil: "networkidle",
-    });
-    await dismissCookieBanner(page);
-
+  test("1b · Visual alignment – hero, images, and headings render correctly", async () => {
     await softCheck("Header / logo is visible", async () => {
       await expect(
         page.locator("header img, [class*='logo'] img").first()
@@ -271,14 +214,7 @@ test.describe("1 · Landing Page", () => {
     });
   });
 
-  test("1c · Navigation links and CTA buttons are present", async ({
-    page,
-  }) => {
-    await page.goto("https://patient.labcorp.com/landing", {
-      waitUntil: "networkidle",
-    });
-    await dismissCookieBanner(page);
-
+  test("1c · Navigation links and CTA buttons are present", async () => {
     await softCheck("At least 2 header/nav links are visible", async () => {
       const links = page.locator("header a, nav a");
       await expect(links.first()).toBeVisible();
@@ -307,16 +243,12 @@ test.describe("1 · Landing Page", () => {
 
 // ══════════════════════════════════════════════════════════════════
 //  2 · CREATE ACCOUNT PAGE
-//  NOTE: Page is protected by a CAPTCHA after "Begin" is clicked.
-//  We validate everything visible BEFORE the CAPTCHA triggers.
 // ══════════════════════════════════════════════════════════════════
 test.describe("2 · Create Account Page", () => {
-  test("2a · Registration entry point is reachable and Begin button is visible", async ({
-    page,
-  }) => {
+  test("2a · Registration entry point is reachable and Begin button is visible", async () => {
     await page.goto(
       "https://patient.labcorp.com/account/registration/register",
-      { waitUntil: "networkidle" }
+      { waitUntil: "domcontentloaded" }
     );
     await dismissCookieBanner(page);
     await snap(page, "02_register");
@@ -341,9 +273,6 @@ test.describe("2 · Create Account Page", () => {
       await expect(page.locator("select").first()).toBeVisible();
     });
 
-    // NOTE: We intentionally do NOT click Begin – it triggers a CAPTCHA
-    // (image-based human verification) that cannot be automated.
-    // The test proves the registration entry point is live and accessible.
     console.log(
       "  ℹ️  CAPTCHA detected beyond this point – not automatable by design."
     );
@@ -354,8 +283,8 @@ test.describe("2 · Create Account Page", () => {
 //  3 · SIGN-IN FLOW → DASHBOARD
 // ══════════════════════════════════════════════════════════════════
 test.describe("3 · Sign-In & Dashboard", () => {
-  test("3a · Sign-in page layout is correctly aligned", async ({ page }) => {
-    await page.goto(SIGNIN_URL, { waitUntil: "networkidle" });
+  test("3a · Sign-in page layout is correctly aligned", async () => {
+    await page.goto(SIGNIN_URL, { waitUntil: "domcontentloaded" });
     await dismissCookieBanner(page);
     await snap(page, "03a_signin");
 
@@ -388,12 +317,8 @@ test.describe("3 · Sign-In & Dashboard", () => {
     });
   });
 
-  test("3b · Full login – email → password → Dashboard", async ({ page }) => {
-    // Clean session file so we always demo a fresh login in test 3b
-    if (fs.existsSync(SESSION_FILE)) fs.unlinkSync(SESSION_FILE);
-
-    await page.goto(SIGNIN_URL, { waitUntil: "networkidle" });
-    await dismissCookieBanner(page);
+  test("3b · Full login – email → password → Dashboard", async () => {
+    // Already on sign-in page from 3a – fill credentials
 
     // -- Email --
     await softCheck("Email input is focused and filled visibly", async () => {
@@ -438,9 +363,6 @@ test.describe("3 · Sign-In & Dashboard", () => {
 
     await dismissSavePassword(page);
     await dismissCookieBanner(page);
-
-    // Save session for downstream tests
-    await page.context().storageState({ path: SESSION_FILE });
     await snap(page, "03c_dashboard");
 
     // -- Dashboard checks --
@@ -480,13 +402,10 @@ test.describe("3 · Sign-In & Dashboard", () => {
 //  4 · APPOINTMENTS PAGE
 // ══════════════════════════════════════════════════════════════════
 test.describe("4 · Appointments Page", () => {
-  // ── 4a  Make Appointment → Find a Lab ─────────────────────────
-  test("4a · Make Appointment – Pediatric → Find a Lab", async ({
-    page,
-  }) => {
-    await loginFlow(page);
+  test("4a · Make Appointment – Pediatric → Find a Lab", async () => {
+    await ensurePage();
     await page.goto("https://patient.labcorp.com/portal/appointments", {
-      waitUntil: "networkidle",
+      waitUntil: "domcontentloaded",
     });
     await dismissCookieBanner(page);
     await snap(page, "04_appointments");
@@ -495,7 +414,6 @@ test.describe("4 · Appointments Page", () => {
       await expect(page.locator("h1, h2").first()).toBeVisible();
     });
 
-    // Try multiple selectors since the button text may vary
     await softCheck("'Make an appointment' button is visible", async () => {
       const btn = page
         .locator("button, a")
@@ -522,13 +440,11 @@ test.describe("4 · Appointments Page", () => {
     });
 
     await softCheck("Select 'Pediatric' from dropdown", async () => {
-      // The dropdown is a custom component – click it to open, then click the option
       const trigger = page
         .locator("[role='combobox'], [class*='select'], [class*='dropdown']")
         .filter({ hasText: /select a service|reason|service/i })
         .first();
 
-      // Fallback: if trigger not found by text, just click the first combobox
       const triggerVisible = await trigger.isVisible({ timeout: 3000 }).catch(() => false);
       if (triggerVisible) {
         await trigger.click();
@@ -538,7 +454,6 @@ test.describe("4 · Appointments Page", () => {
 
       await page.waitForTimeout(800);
 
-      // Click the "Pediatric" option from the open list
       const pediatricOption = page
         .locator("[role='option'], [class*='option'], li")
         .filter({ hasText: /^pediatric$/i })
@@ -573,11 +488,10 @@ test.describe("4 · Appointments Page", () => {
     });
   });
 
-  // ── 4b  Make Appointment → Cancel ─────────────────────────────
-  test("4b · Make Appointment – Pediatric → Cancel", async ({ page }) => {
-    await loginFlow(page);
+  test("4b · Make Appointment – Pediatric → Cancel", async () => {
+    await ensurePage();
     await page.goto("https://patient.labcorp.com/portal/appointments", {
-      waitUntil: "networkidle",
+      waitUntil: "domcontentloaded",
     });
     await dismissCookieBanner(page);
 
@@ -591,18 +505,26 @@ test.describe("4 · Appointments Page", () => {
     });
 
     await softCheck("Select 'Pediatric'", async () => {
-      // Open the custom dropdown
-      await page
-        .locator("[role='combobox'], [class*='select__control'], [class*='dropdown']")
-        .first()
-        .click();
+      const trigger = page
+        .locator("[role='combobox'], [class*='select'], [class*='dropdown']")
+        .filter({ hasText: /select a service|reason|service/i })
+        .first();
+
+      const triggerVisible = await trigger.isVisible({ timeout: 3000 }).catch(() => false);
+      if (triggerVisible) {
+        await trigger.click();
+      } else {
+        await page.locator("[role='combobox'], [class*='select__control'], [class*='dropdown']").first().click();
+      }
+
       await page.waitForTimeout(800);
-      // Click Pediatric option from the open list
-      await page
+
+      const pediatricOption = page
         .locator("[role='option'], [class*='option'], li")
-        .filter({ hasText: /^pediatric$/i })
-        .first()
-        .click();
+        .filter({ hasText: /pediatric/i })
+        .first();
+      await pediatricOption.waitFor({ state: "visible", timeout: 6000 });
+      await pediatricOption.click();
       await page.waitForTimeout(500);
     });
 
@@ -629,17 +551,14 @@ test.describe("4 · Appointments Page", () => {
     });
   });
 
-  // ── 4c  Find-a-Lab Results Page ────────────────────────────────
-  test("4c · Find-a-Lab results – alignment, labs list, and filters", async ({
-    page,
-  }) => {
-    await loginFlow(page);
+  test("4c · Find-a-Lab results – alignment, labs list, and filters", async () => {
+    await ensurePage();
     await page.goto(
       "https://patient.labcorp.com/portal/appointments/book/find-a-lab" +
         "?serviceId=3" +
         "&address=9551%20UNIVERSITY%20TERRACE%20DR,%20CHARLOTTE,%20NC,%2028262" +
         "&date=2026-03-29&radius=25&zip=28262",
-      { waitUntil: "networkidle" }
+      { waitUntil: "domcontentloaded" }
     );
     await dismissCookieBanner(page);
     await snap(page, "04c_find_lab_page");
@@ -697,12 +616,10 @@ test.describe("4 · Appointments Page", () => {
 //  5 · LAB ORDERS PAGE
 // ══════════════════════════════════════════════════════════════════
 test.describe("5 · Lab Orders Page", () => {
-  test("5a · Page load, alignment, visibility, and basic accessibility", async ({
-    page,
-  }) => {
-    await loginFlow(page);
+  test("5a · Page load, alignment, visibility, and basic accessibility", async () => {
+    await ensurePage();
     await page.goto("https://patient.labcorp.com/portal/orders", {
-      waitUntil: "networkidle",
+      waitUntil: "domcontentloaded",
     });
     await dismissCookieBanner(page);
     await snap(page, "05_orders");
